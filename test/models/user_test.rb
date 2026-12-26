@@ -1,6 +1,14 @@
 require "test_helper"
 
 class UserTest < ActiveSupport::TestCase
+  test "other data retains native PostgreSQL JSONB array casting" do
+    value = [{"key" => "demo"}, {"key" => "second"}]
+    user = User.new(other_data: value)
+    assert_equal value, user.other_data
+    assert_equal :jsonb, User.type_for_attribute("other_data").type
+    assert_not User.column_names.include?("other_data")
+  end
+
   test "subscription ids round-trip through the existing JSONB metadata" do
     ApplicationRecord.connected_to(role: :writing) do
       User.transaction do
