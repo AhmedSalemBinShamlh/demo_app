@@ -12,7 +12,11 @@ class UserTest < ActiveSupport::TestCase
   test "subscription ids round-trip through the existing JSONB metadata" do
     ApplicationRecord.connected_to(role: :writing) do
       User.transaction do
-        user = User.create!(metadata: {"unchanged" => "demo"}, subscription_ids: [17, 42])
+        # Set the JSONB document before writing its accessor: Rails defers
+        # nested hashes in mass assignment and may replace the whole document.
+        user = User.new(metadata: {"unchanged" => "demo"})
+        user.subscription_ids = [17, 42]
+        user.save!
         assert_equal [17, 42], user.reload.subscription_ids
         assert_equal [17, 42], user.metadata.fetch("subscription_ids")
         assert_equal "demo", user.metadata.fetch("unchanged")
