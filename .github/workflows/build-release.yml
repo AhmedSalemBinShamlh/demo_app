@@ -1,0 +1,83 @@
+name: Test and package Rails demo
+on:
+  push:
+    branches: [main, ci/auto-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: demo_app_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd 'pg_isready -U ci'
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      RAILS_ENV: test
+      PARALLEL_WORKERS: '1'
+      PGPASSWORD: ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1
+        with:
+          ruby-version: '3.3.5'
+          bundler-cache: true
+      - name: Configure isolated test databases
+        run: |
+          cat > config/database.yml <<'YAML'
+          test:
+            primary:
+              adapter: postgresql_proxy
+              host: 127.0.0.1
+              username: ci
+              password: ci
+              database: demo_app_test
+            primary_replica:
+              adapter: postgresql
+              host: 127.0.0.1
+              username: ci
+              password: ci
+              database: demo_app_test_replica
+              replica: true
+          YAML
+          psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE demo_app_test_replica;'
+          bundle exec rails db:schema:load
+          pg_dump --schema-only -h 127.0.0.1 -U ci demo_app_test | psql -h 127.0.0.1 -U ci -d demo_app_test_replica -v ON_ERROR_STOP=1
+      - name: Verify primary and replica connections
+        run: |
+          bundle exec rails runner 'ApplicationRecord.connected_to(role: :writing) { raise "default SELECT should use replica" unless ApplicationRecord.connection.select_value("SELECT current_database()") == "demo_app_test_replica"; ApplicationRecord.transaction { raise "transaction should use primary" unless ApplicationRecord.connection.select_value("SELECT current_database()") == "demo_app_test" } }; ApplicationRecord.connected_to(role: :reading) { raise "wrong replica" unless ApplicationRecord.connection.select_value("SELECT current_database()") == "demo_app_test_replica"; User.count }'
+      - run: bundle exec rails test
+      - name: Package source only (not CI database configuration)
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=demo_app/ --output=dist/demo-app-source.zip HEAD -- app bin db lib public test vendor Gemfile Gemfile.lock Rakefile README.md Dockerfile config.ru .ruby-version .gitignore .gitattributes config/application.rb config/boot.rb config/database.yml config/environment.rb config/environments config/initializers config/locales config/routes.rb config/storage.yml config/puma.rb config/importmap.rb config/cable.yml
+          unzip -t dist/demo-app-source.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: demo-app-tested-source
+          path: dist/demo-app-source.zip
+          if-no-files-found: error
+          retention-days: 7
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: demo-app-tested-source
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          unzip -t demo-app-source.zip
+          gh release create "build-${GITHUB_RUN_NUMBER}" demo-app-source.zip --target "$GITHUB_SHA" --title "Rails demo build ${GITHUB_RUN_NUMBER}" --notes "Source archive tested against isolated PostgreSQL databases; not a desktop installer."
