@@ -2,6 +2,8 @@ name: Test and package Rails demo
 on:
   push:
     branches: [main, ci/auto-build]
+  pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +27,8 @@ jobs:
       PGPASSWORD: ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1
         with:
           ruby-version: '3.3.5'
@@ -60,13 +64,14 @@ jobs:
           git archive --format=zip --prefix=demo_app/ --output=dist/demo-app-source.zip HEAD -- app bin db lib public test vendor Gemfile Gemfile.lock Rakefile README.md Dockerfile config.ru .ruby-version .gitignore .gitattributes config/application.rb config/boot.rb config/database.yml config/environment.rb config/environments config/initializers config/locales config/routes.rb config/storage.yml config/puma.rb config/importmap.rb config/cable.yml
           unzip -t dist/demo-app-source.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
         with:
           name: demo-app-tested-source
           path: dist/demo-app-source.zip
           if-no-files-found: error
           retention-days: 7
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04
     permissions:
